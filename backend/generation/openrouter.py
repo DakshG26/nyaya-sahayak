@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 
 DEFAULT_FREE_MODEL = "openrouter/free"
 FREE_MODEL_SUFFIX = ":free"
+DEFAULT_MAX_TOKENS = 1200
+RETRY_MAX_TOKENS = 2400
 REQUEST_TIMEOUT_SECONDS = 60
 BACKEND_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 
@@ -81,8 +83,11 @@ class OpenRouterFreeGenerator:
                 "Answer only the specific question; ignore evidence details that do "
                 "not directly help answer it. If the evidence is insufficient, say "
                 "so briefly instead of guessing. Preserve relevant conditions and "
-                "exceptions. Follow explicit language and length instructions in "
-                "the question; otherwise reply in its language. Keep the answer "
+                "Follow explicit language and length instructions in "
+                "the question; otherwise, if the question is in English reply in "
+                "clear English, and if it is in Hindi or Hinglish reply in easy "
+                "Hinglish (simple Hindi in Latin/English script mixed with English) "
+                "rather than pure Devanagari. Keep the answer "
                 "concise and readable: use a short paragraph for a direct question "
                 "or numbered steps for a process. Do not add examples or a preamble. "
                 "Return only the answer; do not include analysis, reasoning, a "
@@ -107,6 +112,37 @@ class OpenRouterFreeGenerator:
             )
             user_prompt = f"Question:\n{question}"
 
+        for attempt_tokens in (DEFAULT_MAX_TOKENS, RETRY_MAX_TOKENS):
+            payload = self._request_completion(
+                system_prompt,
+                user_prompt,
+                max_tokens=attempt_tokens,
+            )
+            answer, actual_model, finish_reason = self._extract_choice_result(payload)
+            if answer:
+                self.last_model = actual_model or self._model
+                if self._contains_internal_analysis(answer, question):
+                    raise UnusableAnswerError(
+                        "The model response contained planning text instead of only a final answer."
+                    )
+                return answer
+            if finish_reason != "length":
+                break
+
+        if finish_reason == "length":
+            raise UnusableAnswerError(
+                "OpenRouter ran out of tokens before completing a final answer."
+            )
+        raise GenerationError("OpenRouter returned an empty answer.")
+
+    def _request_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int,
+    ) -> object:
+        """Send one chat-completions request to OpenRouter and parse JSON."""
         request_body = json.dumps(
             {
                 "model": self._model,
@@ -115,7 +151,7 @@ class OpenRouterFreeGenerator:
                     {"role": "user", "content": user_prompt},
                 ],
                 "temperature": 0.1,
-                "max_tokens": 300,
+                "max_tokens": max_tokens,
                 "reasoning": {"exclude": True},
             }
         ).encode("utf-8")
@@ -133,31 +169,41 @@ class OpenRouterFreeGenerator:
             with urlopen(request, timeout=self._timeout) as response:
                 response_body = response.read().decode("utf-8")
         except HTTPError as error:
-            raise GenerationError(
-                f"OpenRouter returned HTTP {error.code}.",
-                status_code=error.code,
-            ) from error
+            detail = self._read_http_error_detail(error)
+            message = f"OpenRouter returned HTTP {error.code}."
+            if detail:
+                message = f"{message} {detail}"
+            raise GenerationError(message, status_code=error.code) from error
         except (URLError, TimeoutError) as error:
             raise GenerationError(
                 "Could not reach OpenRouter."
             ) from error
 
         try:
-            payload = json.loads(response_body)
+            return json.loads(response_body)
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise GenerationError(
                 "OpenRouter returned an invalid response body."
             ) from error
 
-        answer, actual_model = self._extract_answer(payload)
-        if not answer:
-            raise GenerationError("OpenRouter returned an empty answer.")
-        self.last_model = actual_model or self._model
-        if self._contains_internal_analysis(answer, question):
-            raise UnusableAnswerError(
-                "The model response contained planning text instead of only a final answer."
-            )
-        return answer
+    @staticmethod
+    def _read_http_error_detail(error: HTTPError) -> str:
+        """Extract a concise non-empty error summary from an OpenRouter HTTP error."""
+        try:
+            raw_body = error.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            return ""
+        if not raw_body:
+            return ""
+        try:
+            parsed = json.loads(raw_body)
+        except json.JSONDecodeError:
+            return ""
+        if isinstance(parsed, Mapping):
+            err_obj = parsed.get("error")
+            if isinstance(err_obj, Mapping) and isinstance(err_obj.get("message"), str):
+                return err_obj["message"].strip()
+        return ""
 
     @staticmethod
     def _format_evidence(evidence: list[dict[str, str | float]]) -> str:
@@ -176,9 +222,15 @@ class OpenRouterFreeGenerator:
             )
         return "\n\n".join(blocks)
 
-    @staticmethod
-    def _extract_answer(payload: object) -> tuple[str, str | None]:
+    @classmethod
+    def _extract_answer(cls, payload: object) -> tuple[str, str | None]:
         """Read the standard answer and actual model fields from the response."""
+        answer, model, _ = cls._extract_choice_result(payload)
+        return answer, model
+
+    @staticmethod
+    def _extract_choice_result(payload: object) -> tuple[str, str | None, str | None]:
+        """Read answer text, actual model, and finish_reason from the response."""
         if not isinstance(payload, Mapping):
             raise GenerationError(
                 "OpenRouter returned JSON of type "
@@ -211,6 +263,10 @@ class OpenRouterFreeGenerator:
                 "OpenRouter response field 'choices[0]' has type "
                 f"{type(first_choice).__name__}; expected an object."
             )
+        finish_reason_raw = first_choice.get("finish_reason")
+        finish_reason = (
+            finish_reason_raw if isinstance(finish_reason_raw, str) else None
+        )
         message = first_choice.get("message")
         if not isinstance(message, Mapping):
             raise GenerationError(
@@ -232,13 +288,15 @@ class OpenRouterFreeGenerator:
                     )
                 text_parts.append(part["text"])
             content = "".join(text_parts)
+        if content is None and finish_reason == "length":
+            content = ""
         if not isinstance(content, str):
             raise GenerationError(
                 "OpenRouter response field 'choices[0].message.content' has type "
                 f"{type(content).__name__}; expected text or a list of text blocks."
             )
         model = payload.get("model")
-        return content.strip(), model if isinstance(model, str) else None
+        return content.strip(), model if isinstance(model, str) else None, finish_reason
 
     @staticmethod
     def _contains_internal_analysis(answer: str, question: str) -> bool:

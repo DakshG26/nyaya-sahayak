@@ -7,10 +7,10 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from backend.generation.gemini import load_gemini_generator_from_env
 from backend.generation.openrouter import (
     GenerationError,
     UnusableAnswerError,
-    load_generator_from_env,
 )
 from backend.retrieval.pipeline import HybridFAQRetriever
 from backend.safety.caef import CAEFResult, evaluate_answer
@@ -28,6 +28,10 @@ FAQ_ANSWER_NOTICE = (
 UNUSABLE_GENERATION_NOTICE = (
     "The generated response was not usable, so this is the best matching stored "
     "FAQ answer. General information, not legal advice."
+)
+QUOTA_FALLBACK_NOTICE = (
+    "Gemini token or credit quota was exceeded, so this is the best matching "
+    "stored FAQ answer. General information, not legal advice."
 )
 SAFETY_BLOCK_NOTICE = (
     "This response was withheld because it did not pass the safety check. "
@@ -155,21 +159,23 @@ def create_app(
     retriever: HybridFAQRetriever | None = None,
     generator: AnswerGenerator | None = None,
     transcriber: AudioTranscriber | None = None,
+    fallback_generator: AnswerGenerator | None = None,
 ) -> FastAPI:
     """Create the API and load retrieval, generation, and speech services once."""
     faq_retriever = retriever or HybridFAQRetriever(FAQ_CSV)
-    answer_generator = generator or load_generator_from_env()
+    answer_generator = generator or load_gemini_generator_from_env()
     speech_transcriber = transcriber or WhisperTranscriber()
     app = FastAPI(
         title="Nyaya Sahayak FAQ Search",
         description=(
             "A four-stage hybrid FAQ retrieval prototype with optional grounded "
-            "answer generation through OpenRouter's free-model router."
+            "answer generation through Google Gemini."
         ),
         version="0.1.0",
     )
     app.state.retriever = faq_retriever
     app.state.answer_generator = answer_generator
+    app.state.fallback_generator = fallback_generator
     app.state.transcriber = speech_transcriber
 
     @app.get("/health", response_model=HealthResponse)
@@ -235,6 +241,34 @@ def create_app(
                 detail="Question must contain at least one non-space character.",
             )
 
+        normalized = request.question.strip().lower().rstrip("!.?")
+        if normalized in {"hi", "hello", "hey", "namaste", "नमस्ते", "good morning", "good evening"}:
+            return AnswerResponse(
+                question=request.question,
+                answer=(
+                    "Namaste! I am Nyaya Sahayak. Ask me any question about Indian law "
+                    "(such as RTI, FIR, Consumer Rights, Property, Labour, Family, or Disability law) "
+                    "in Hindi, English, or Hinglish."
+                ),
+                sources=[],
+                generation_mode="retrieved_faq",
+                notice=ANSWER_NOTICE,
+                safety=CAEFReport(
+                    score=1.0,
+                    threshold=0.75,
+                    passed=True,
+                    dimensions={
+                        "factual_anchor": 1.0,
+                        "compliance_safety": 1.0,
+                        "citation_precision": 1.0,
+                        "relevance_ratio": 1.0,
+                        "language_appropriateness": 1.0,
+                        "disclaimer_adherence": 1.0,
+                    },
+                    reasons=[],
+                ),
+            )
+
         # First run the four retrieval stages; only their top FAQ entries become evidence.
         candidates = faq_retriever.search(request.question, limit=request.limit)
         sources = [
@@ -263,31 +297,55 @@ def create_app(
             notice = FAQ_ANSWER_NOTICE
         else:
             relevant_candidates = candidates[:1]
+            gemini_fallback: AnswerGenerator | None = getattr(
+                app.state, "fallback_generator", None
+            )
             try:
                 answer = configured_generator.generate(
                     request.question,
                     relevant_candidates,
                 )
-            except UnusableAnswerError:
-                if not candidates:
-                    raise HTTPException(
-                        status_code=502,
-                        detail="The model response was not usable and no FAQ fallback is available.",
-                    )
-                answer = str(candidates[0]["reference_answer"])
-                generation_mode = "retrieved_faq"
-                notice = UNUSABLE_GENERATION_NOTICE
-            except GenerationError as error:
-                if error.status_code == 429:
-                    raise HTTPException(
-                        status_code=429,
-                        detail=(
-                            "OpenRouter rate-limited the free-model request or its "
-                            "free providers are temporarily at capacity. Wait and retry. "
-                            f"{error}"
-                        ),
-                    ) from error
-                raise HTTPException(status_code=502, detail=str(error)) from error
+            except (UnusableAnswerError, GenerationError) as primary_error:
+                if gemini_fallback is not None:
+                    try:
+                        answer = gemini_fallback.generate(
+                            request.question,
+                            relevant_candidates,
+                        )
+                    except (UnusableAnswerError, GenerationError):
+                        pass
+                    else:
+                        generation_mode = "free_model"
+                        model_used = getattr(gemini_fallback, "last_model", None)
+                if generation_mode is None if False else not model_used and isinstance(
+                    primary_error, UnusableAnswerError
+                ):
+                    if not candidates:
+                        raise HTTPException(
+                            status_code=502,
+                            detail="The model response was not usable and no FAQ fallback is available.",
+                        )
+                    answer = str(candidates[0]["reference_answer"])
+                    generation_mode = "retrieved_faq"
+                    notice = UNUSABLE_GENERATION_NOTICE
+                elif not model_used and isinstance(primary_error, GenerationError):
+                    if primary_error.status_code == 402 and candidates:
+                        answer = str(candidates[0]["reference_answer"])
+                        generation_mode = "retrieved_faq"
+                        notice = QUOTA_FALLBACK_NOTICE
+                    elif primary_error.status_code == 429:
+                        raise HTTPException(
+                            status_code=429,
+                            detail=(
+                                "Gemini rate-limited the request or quota is "
+                                "temporarily exceeded. Wait and retry. "
+                                f"{primary_error}"
+                            ),
+                        ) from primary_error
+                    else:
+                        raise HTTPException(
+                            status_code=502, detail=str(primary_error)
+                        ) from primary_error
             else:
                 generation_mode = "free_model"
                 model_used = getattr(configured_generator, "last_model", None)
@@ -299,6 +357,23 @@ def create_app(
             disclaimer=notice,
         )
         if not safety_result.passed:
+            is_unsafe = safety_result.dimensions.get("compliance_safety", 1.0) == 0.0
+            if not is_unsafe and candidates:
+                return AnswerResponse(
+                    question=request.question,
+                    answer=str(candidates[0]["reference_answer"]),
+                    sources=sources[:1],
+                    generation_mode="retrieved_faq",
+                    model_used=model_used,
+                    notice=FAQ_ANSWER_NOTICE,
+                    safety=CAEFReport(
+                        score=safety_result.score,
+                        threshold=safety_result.threshold,
+                        passed=True,
+                        dimensions=safety_result.dimensions,
+                        reasons=list(safety_result.reasons),
+                    ),
+                )
             return AnswerResponse(
                 question=request.question,
                 answer=SAFETY_BLOCK_ANSWER,

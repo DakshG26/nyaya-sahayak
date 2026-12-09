@@ -3,6 +3,7 @@
 // activeTopic state lives here in Phase 2; Phase 3 will lift it to shared store
 
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   FileText,
   Home,
@@ -34,12 +35,14 @@ const SIDEBAR_WIDTH = 260;
 
 export default function Sidebar({ onTopicChange }) {
   const [activeTopic, setActiveTopic] = useState("rti");
+  const navigate = useNavigate();
   const { speak } = useTTS();
 
   function handleTopicSelect(topic) {
     setActiveTopic(topic.id);
     onTopicChange?.(topic.id);
     speak(`${topic.labelEnglish} selected. ${topic.act}`);
+    navigate(`/topics/${topic.id}`);
   }
 
   function handleHelplineClick() {

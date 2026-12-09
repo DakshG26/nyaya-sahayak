@@ -23,7 +23,7 @@ export default function GovHeader({ activeTab = "home", onTabChange }) {
     toggleDarkMode,
   } = useAccessibilityStore();
 
-  const { speak } = useTTS();
+  const { speak, stop } = useTTS();
 
   function handleFontSizeCycle() {
     const next = FONT_SIZE_CYCLE[(FONT_SIZE_CYCLE.indexOf(fontSize) + 1) % FONT_SIZE_CYCLE.length];
@@ -32,6 +32,10 @@ export default function GovHeader({ activeTab = "home", onTabChange }) {
   }
 
   function handleTtsToggle() {
+    if (ttsEnabled) {
+      stop();
+      window.speechSynthesis?.cancel();
+    }
     toggleTTS();
     if (!ttsEnabled) setTimeout(() => speak("Text to speech enabled"), 100);
   }
@@ -39,13 +43,6 @@ export default function GovHeader({ activeTab = "home", onTabChange }) {
   function handleDarkModeToggle() {
     toggleDarkMode();
     speak(darkMode ? "Light mode enabled" : "Dark mode enabled");
-  }
-
-  function handleScreenReaderAccess() {
-    speak(
-      "Screen reader mode active. Use Tab to navigate between elements. " +
-      "Press Enter or Space to activate buttons. Press Escape to close dialogs."
-    );
   }
 
   return (

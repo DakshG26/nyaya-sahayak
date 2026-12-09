@@ -305,6 +305,58 @@ class OpenRouterFreeGeneratorTests(unittest.TestCase):
                 "provider/model:free",
             )
 
+    @patch("backend.generation.openrouter.urlopen")
+    def test_length_exhaustion_retries_with_higher_max_tokens(
+        self,
+        mock_urlopen: unittest.mock.MagicMock,
+    ) -> None:
+        mock_urlopen.side_effect = [
+            FakeResponse(
+                {
+                    "model": "provider/reasoning-free:free",
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": ""}}
+                    ],
+                }
+            ),
+            FakeResponse(
+                {
+                    "model": "provider/reasoning-free:free",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": "Final answer after retry."},
+                        }
+                    ],
+                }
+            ),
+        ]
+
+        answer = self.generator.generate("Question", [])
+
+        self.assertEqual(answer, "Final answer after retry.")
+        self.assertEqual(mock_urlopen.call_count, 2)
+        first_payload = json.loads(mock_urlopen.call_args_list[0].args[0].data.decode("utf-8"))
+        second_payload = json.loads(mock_urlopen.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertGreater(second_payload["max_tokens"], first_payload["max_tokens"])
+
+    @patch("backend.generation.openrouter.urlopen")
+    def test_repeated_length_exhaustion_raises_unusable_answer_error(
+        self,
+        mock_urlopen: unittest.mock.MagicMock,
+    ) -> None:
+        mock_urlopen.side_effect = [
+            FakeResponse(
+                {"choices": [{"finish_reason": "length", "message": {"content": None}}]}
+            ),
+            FakeResponse(
+                {"choices": [{"finish_reason": "length", "message": {"content": ""}}]}
+            ),
+        ]
+
+        with self.assertRaisesRegex(UnusableAnswerError, "ran out of tokens"):
+            self.generator.generate("Question", [])
+
 
 if __name__ == "__main__":
     unittest.main()

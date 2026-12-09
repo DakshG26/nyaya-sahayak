@@ -1,7 +1,7 @@
 import PageShell from "../components/layout/PageShell";
 import GovCard from "../components/ui/GovCard";
 import GovButton from "../components/ui/GovButton";
-import { LifeBuoy, PhoneCall, MessageCircle, FileText, ShieldCheck, ChevronRight, Globe2, UserCheck, ClipboardCheck, BookOpen, Phone, Banknote, Scroll } from "lucide-react";
+import { LifeBuoy, PhoneCall, MessageCircle, FileText, ShieldCheck, ChevronRight, Globe2, UserCheck, BookOpen, Phone, Banknote, Scroll } from "lucide-react";
 
 const supportItems = [
   {

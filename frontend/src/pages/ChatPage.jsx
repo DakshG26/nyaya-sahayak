@@ -1,15 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { FileText, Mic, UploadCloud, Send, Sparkles, Users } from "lucide-react";
 import PageShell from "../components/layout/PageShell";
 import { useSTT } from "../hooks/useSTT";
 import { useTTS } from "../hooks/useTTS";
+import useAccessibilityStore from "../store/accessibilityStore";
 import { answerLegalQuestion } from "../services/legalSearch";
 
-export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMessage }) {
+const FONT_CYCLE = ["normal", "large", "xlarge"];
+
+export default function ChatPage({
+  activeTab,
+  onTabChange,
+  chatHistory,
+  onSendMessage,
+  onClearChat,
+  pendingQuestion,
+  onClearPendingQuestion,
+}) {
   const [draft, setDraft] = useState("");
   const [assistantTyping, setAssistantTyping] = useState(false);
   const [rightTab, setRightTab] = useState("document");
+  const [uploadedDocName, setUploadedDocName] = useState("");
   const messagesEndRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const sentPendingRef = useRef("");
+  const navigate = useNavigate();
+  const { fontSize, setFontSize, darkMode, toggleDarkMode, ttsSpeed, setTtsSpeed } =
+    useAccessibilityStore();
   const { speak, stop: stopSpeaking, isSpeaking } = useTTS();
   const {
     startListening,
@@ -30,48 +48,98 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [visibleHistory, assistantTyping]);
 
+  const submitQuestion = useCallback(
+    async (questionText) => {
+      const trimmed = questionText.trim();
+      if (!trimmed || assistantTyping) return;
+
+      onSendMessage({ role: "user", text: trimmed });
+      setDraft("");
+      setAssistantTyping(true);
+
+      try {
+        // Retrieval evidence goes to OpenRouter's free model router when configured.
+        const response = await answerLegalQuestion(trimmed);
+        const sourceText = response.sources
+          .map((source) => [source.cited_act, source.cited_sections].filter(Boolean).join(", "))
+          .filter((source) => source.trim() !== "" && source.trim() !== ":")
+          .join("\n");
+        const answerText = [
+          response.answer,
+          sourceText ? `Source: ${sourceText}` : "",
+          response.notice,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        onSendMessage({
+          role: "assistant",
+          text: answerText,
+        });
+        // Read the same answer shown on screen; useTTS respects the user's TTS setting.
+        speak(answerText);
+      } catch (error) {
+        const isNetworkError = error instanceof TypeError;
+        const errorText = isNetworkError
+          ? "I couldn't reach the backend server. Make sure it is running, then try again."
+          : `I couldn't generate an answer: ${error.message}`;
+        onSendMessage({
+          role: "assistant",
+          text: errorText,
+        });
+      } finally {
+        setAssistantTyping(false);
+      }
+    },
+    [assistantTyping, onSendMessage, speak]
+  );
+
+  useEffect(() => {
+    if (pendingQuestion && sentPendingRef.current !== pendingQuestion) {
+      sentPendingRef.current = pendingQuestion;
+      onClearPendingQuestion?.();
+      queueMicrotask(() => {
+        submitQuestion(pendingQuestion);
+      });
+    }
+  }, [pendingQuestion, onClearPendingQuestion, submitQuestion]);
+
   async function handleSubmit(event) {
     event.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed || assistantTyping) return;
+    await submitQuestion(draft);
+  }
 
-    onSendMessage({ role: "user", text: trimmed });
-    setDraft("");
-    setAssistantTyping(true);
+  function handleFontCycle() {
+    const next = FONT_CYCLE[(FONT_CYCLE.indexOf(fontSize) + 1) % FONT_CYCLE.length];
+    setFontSize(next);
+  }
 
-    try {
-      // Retrieval evidence goes to OpenRouter's free model router when configured.
-      const response = await answerLegalQuestion(trimmed);
-      const sourceText = response.sources
-        .map((source) => [source.cited_act, source.cited_sections].filter(Boolean).join(", "))
-        .filter((source) => source.trim() !== "" && source.trim() !== ":")
-        .join("\n");
-      const answerText = [
-        response.answer,
-        sourceText ? `Source: ${sourceText}` : "",
-        response.notice,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-
-      onSendMessage({
-        role: "assistant",
-        text: answerText,
-      });
-      // Read the same answer shown on screen; useTTS respects the user's TTS setting.
-      speak(answerText);
-    } catch (error) {
-      const isNetworkError = error instanceof TypeError;
-      const errorText = isNetworkError
-        ? "I couldn't reach the backend server. Make sure it is running, then try again."
-        : `I couldn't generate an answer: ${error.message}`;
-      onSendMessage({
-        role: "assistant",
-        text: errorText,
-      });
-    } finally {
-      setAssistantTyping(false);
+  function handleFileChange(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploadedDocName(file.name);
+    if (file.type.startsWith("text/") || file.name.endsWith(".txt")) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const snippet = String(reader.result || "").slice(0, 600).trim();
+        setDraft((prev) => prev || `Please explain this document (${file.name}): ${snippet}`);
+      };
+      reader.readAsText(file);
+    } else {
+      setDraft((prev) => prev || `I uploaded "${file.name}". What legal steps apply to this document?`);
     }
+    event.target.value = "";
+  }
+
+  function handleEmergency() {
+    const msg =
+      "Emergency Legal & Support Helplines:\n" +
+      "• NALSA Free Legal Aid: 1516 (24x7 Toll Free)\n" +
+      "• Police / Emergency: 112\n" +
+      "• Women Helpline: 1091\n" +
+      "• Cyber Crime Helpline: 1930";
+    onSendMessage({ role: "assistant", text: msg });
+    speak(msg);
   }
 
   return (
@@ -91,6 +159,7 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
             <button
               type="button"
+              onClick={handleFontCycle}
               style={{
                 backgroundColor: "rgba(255,255,255,0.08)",
                 color: "#ffffff",
@@ -101,10 +170,11 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                 fontSize: 13,
               }}
             >
-              A+ Large Text
+              A+ {fontSize === "normal" ? "Large Text" : fontSize === "large" ? "XL Text" : "Normal Text"}
             </button>
             <button
               type="button"
+              onClick={toggleDarkMode}
               style={{
                 backgroundColor: "rgba(255,255,255,0.08)",
                 color: "#ffffff",
@@ -115,7 +185,7 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                 fontSize: 13,
               }}
             >
-              Dark
+              {darkMode ? "Light" : "Dark"}
             </button>
             <div
               style={{
@@ -134,10 +204,12 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                 min="0.6"
                 max="1.4"
                 step="0.05"
-                defaultValue="0.85"
+                value={ttsSpeed}
+                onChange={(e) => setTtsSpeed(parseFloat(e.target.value))}
+                aria-label="Speech rate"
                 style={{ width: 120 }}
               />
-              <span style={{ fontSize: 12, color: "rgba(248,251,255,0.75)" }}>0.85x</span>
+              <span style={{ fontSize: 12, color: "rgba(248,251,255,0.75)" }}>{ttsSpeed.toFixed(2)}x</span>
             </div>
           </div>
         </div>
@@ -251,7 +323,7 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12 }}>
               <button
                 type="button"
-                onClick={isListening ? stopListening : startListening}
+                onClick={() => (isListening ? stopListening() : startListening(draft))}
                 disabled={!isSupported || assistantTyping || isTranscribing}
                 aria-label={
                   !isSupported
@@ -277,14 +349,23 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                       ? "Stop Recording"
                       : "Ask by Voice"}
               </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.txt"
+                onChange={handleFileChange}
+                style={{ display: "none" }}
+              />
               <button
                 type="button"
+                onClick={() => fileInputRef.current?.click()}
                 style={buttonChunkStyle}
               >
                 <UploadCloud size={16} /> Upload Doc
               </button>
               <button
                 type="button"
+                onClick={() => setRightTab("human")}
                 style={buttonChunkStyle}
               >
                 <Users size={16} /> Human Help
@@ -335,11 +416,14 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                   <div>
                     <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>Upload a legal document (PDF or image).</div>
                     <div style={{ fontSize: 13, color: "rgba(248,251,255,0.62)", lineHeight: 1.7 }}>
-                      I will read it and answer your questions.
+                      {uploadedDocName
+                        ? `Attached: ${uploadedDocName}. Ask your question in the chat box.`
+                        : "I will read it and answer your questions."}
                     </div>
                   </div>
                   <button
                     type="button"
+                    onClick={() => fileInputRef.current?.click()}
                     style={panelButtonStyle}
                   >
                     Upload File
@@ -355,6 +439,7 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                   </div>
                   <button
                     type="button"
+                    onClick={() => navigate("/legal-aid")}
                     style={panelButtonStyle}
                   >
                     Request Support
@@ -368,6 +453,7 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                 <div style={{ fontSize: 14, fontWeight: 600 }}>Quick actions</div>
                 <button
                   type="button"
+                  onClick={() => onClearChat?.()}
                   style={{
                     border: "1px solid rgba(255,255,255,0.16)",
                     borderRadius: 10,
@@ -382,8 +468,8 @@ export default function ChatPage({ activeTab, onTabChange, chatHistory, onSendMe
                 </button>
               </div>
               <div style={{ display: "grid", gap: 12 }}>
-                <button type="button" style={panelButtonStyle}>New Chat</button>
-                <button type="button" style={panelButtonStyle}>Emergency</button>
+                <button type="button" onClick={() => onClearChat?.()} style={panelButtonStyle}>New Chat</button>
+                <button type="button" onClick={handleEmergency} style={panelButtonStyle}>Emergency</button>
                 <button
                   type="button"
                   style={{

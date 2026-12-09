@@ -1,5 +1,6 @@
 // src/pages/Dashboard/index.jsx
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { MessageSquare, Send } from "lucide-react";
 import PageShell from "../../components/layout/PageShell";
 import GovCard from "../../components/ui/GovCard";
@@ -10,8 +11,21 @@ import HowItWorks from "./HowItWorks";
 import TrustBar from "./TrustBar";
 import { useTTS } from "../../hooks/useTTS";
 
-export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
+export default function Dashboard({ activeTab, onTabChange, onStartChat, onQuickAsk }) {
   const { speak } = useTTS();
+  const navigate = useNavigate();
+  const [quickDraft, setQuickDraft] = useState("");
+
+  function handleQuickSubmit(event) {
+    event.preventDefault();
+    const trimmed = quickDraft.trim();
+    if (!trimmed) {
+      onStartChat?.();
+      return;
+    }
+    setQuickDraft("");
+    onQuickAsk?.(trimmed);
+  }
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -33,6 +47,7 @@ export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
               document.getElementById("legal-topics")?.scrollIntoView({ behavior: "smooth" })
             }
             onStartChat={onStartChat}
+            onQuickAsk={onQuickAsk}
           />
           <StatsTicker />
 
@@ -94,7 +109,8 @@ export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
                 </div>
               </div>
 
-              <div
+              <form
+                onSubmit={handleQuickSubmit}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -107,6 +123,8 @@ export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
               >
                 <input
                   type="text"
+                  value={quickDraft}
+                  onChange={(e) => setQuickDraft(e.target.value)}
                   aria-label="Type a message to Nyaya Sahayak"
                   placeholder="Type your message here..."
                   style={{
@@ -120,7 +138,8 @@ export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
                   }}
                 />
                 <button
-                  type="button"
+                  type="submit"
+                  aria-label="Send message"
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
@@ -135,14 +154,15 @@ export default function Dashboard({ activeTab, onTabChange, onStartChat }) {
                 >
                   <Send size={16} />
                 </button>
-              </div>
+              </form>
             </div>
           </GovCard>
 
           <LegalTopicsGrid
             onTopicSelect={(topic) => {
               setActiveTopic(topic.id);
-              speak(`${topic.labelEnglish} legal guide selected. Loading information.`);
+              speak(`${topic.labelEnglish} legal guide selected.`);
+              navigate(`/topics/${topic.id}`);
             }}
           />
           <HowItWorks />

@@ -224,7 +224,10 @@ class SearchAPITests(unittest.TestCase):
         self.assertIn("Stored FAQ answer", body["notice"])
 
     def test_answer_returns_clear_message_for_free_provider_rate_limit(self) -> None:
-        with patch.object(app.state, "answer_generator", RateLimitedAnswerGenerator()):
+        with (
+            patch.object(app.state, "answer_generator", RateLimitedAnswerGenerator()),
+            patch.object(app.state, "fallback_generator", None),
+        ):
             response = self.client.post(
                 "/api/v1/answer",
                 json={"question": "What can a magistrate do?"},
@@ -232,7 +235,54 @@ class SearchAPITests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 429)
         self.assertIn("OpenRouter rate-limited", response.json()["detail"])
-        self.assertIn("free-model request", response.json()["detail"])
+        self.assertIn("Gemini rate-limited", response.json()["detail"])
+
+    def test_answer_falls_back_to_gemini_when_openrouter_fails(self) -> None:
+        class FakeGeminiFallback:
+            last_model = "gemini-2.5-flash"
+
+            def generate(
+                self,
+                question: str,
+                evidence: list[dict[str, str | float]],
+            ) -> str:
+                return f"Test answer from Gemini for '{question}'."
+
+        with (
+            patch.object(app.state, "answer_generator", RateLimitedAnswerGenerator()),
+            patch.object(app.state, "fallback_generator", FakeGeminiFallback()),
+        ):
+            response = self.client.post(
+                "/api/v1/answer",
+                json={"question": "What can a magistrate do?"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["generation_mode"], "free_model")
+        self.assertEqual(body["model_used"], "gemini-2.5-flash")
+        self.assertTrue(body["answer"].startswith("Test answer from Gemini"))
+
+    def test_answer_falls_back_to_faq_when_provider_quota_is_exhausted(self) -> None:
+        class QuotaExhaustedGenerator:
+            def generate(
+                self,
+                question: str,
+                evidence: list[dict[str, str | float]],
+            ) -> str:
+                raise GenerationError("OpenRouter returned HTTP 402.", status_code=402)
+
+        with patch.object(app.state, "answer_generator", QuotaExhaustedGenerator()):
+            response = self.client.post(
+                "/api/v1/answer",
+                json={"question": "Okay, agar koi ladki ko abduct kar le toh magistrate kya kar sakte hain?"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["generation_mode"], "retrieved_faq")
+        self.assertEqual(body["answer"], body["sources"][0]["reference_answer"])
+        self.assertIn("quota was exceeded", body["notice"])
 
     def test_transcribe_returns_text_and_dual_language_tags(self) -> None:
         fake_transcriber = FakeAudioTranscriber()

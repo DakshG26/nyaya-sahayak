@@ -1,6 +1,6 @@
 import { MessageCircle, Grid, FileText, Home, Shield } from "lucide-react";
 
-export default function HeroBanner({ onBrowseTopics, onStartChat }) {
+export default function HeroBanner({ onBrowseTopics, onStartChat, onQuickAsk }) {
   return (
     <div
       style={{
@@ -188,9 +188,14 @@ export default function HeroBanner({ onBrowseTopics, onStartChat }) {
               { Icon: Home,     text: "Property dispute help" },
               { Icon: Shield,   text: "FIR status kaise check karein?" },
             ].map(({ Icon, text }) => (
-              <div
+              <button
                 key={text}
+                type="button"
+                onClick={() => (onQuickAsk ? onQuickAsk(text) : onStartChat?.())}
                 style={{
+                  width:        "100%",
+                  textAlign:    "left",
+                  cursor:       "pointer",
                   display:      "flex",
                   alignItems:   "center",
                   gap:          8,
@@ -204,13 +209,17 @@ export default function HeroBanner({ onBrowseTopics, onStartChat }) {
               >
                 <Icon size={12} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />
                 {text}
-              </div>
+              </button>
             ))}
           </div>
 
           {/* Mic bar */}
-          <div
+          <button
+            type="button"
+            onClick={() => onStartChat?.()}
             style={{
+              width:        "100%",
+              cursor:       "pointer",
               background:   "rgba(255,98,0,0.25)",
               border:       "1px solid rgba(255,98,0,0.4)",
               borderRadius: 8,
@@ -222,7 +231,7 @@ export default function HeroBanner({ onBrowseTopics, onStartChat }) {
             }}
           >
             🎙️ Tap mic to speak your question
-          </div>
+          </button>
         </div>
       </div>
 
