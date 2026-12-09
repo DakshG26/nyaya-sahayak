@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -172,6 +173,12 @@ def create_app(
             "answer generation through Google Gemini."
         ),
         version="0.1.0",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
     app.state.retriever = faq_retriever
     app.state.answer_generator = answer_generator
