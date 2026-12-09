@@ -14,7 +14,7 @@ async function answerWithGroq(question) {
       Authorization: `Bearer ${GROQ_API_KEY}`,
     },
     body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       temperature: 0.1,
       max_tokens: 1024,
       messages: [
@@ -48,7 +48,7 @@ async function answerWithGroq(question) {
     answer,
     sources: [],
     generation_mode: "free_model",
-    model_used: "llama-3.3-70b-versatile",
+    model_used: "openai/gpt-oss-120b",
     notice: "General legal information, not legal advice.",
     safety: { passed: true, score: 1.0, threshold: 0.75, dimensions: {}, reasons: [] },
   };
