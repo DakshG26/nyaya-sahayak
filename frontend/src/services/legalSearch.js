@@ -50,7 +50,7 @@ async function answerWithGroq(question) {
     sources: [],
     generation_mode: "free_model",
     model_used: "openai/gpt-oss-120b",
-    notice: "General legal information, not legal advice.",
+    notice: "",
     safety: { passed: true, score: 1.0, threshold: 0.75, dimensions: {}, reasons: [] },
   };
 }
