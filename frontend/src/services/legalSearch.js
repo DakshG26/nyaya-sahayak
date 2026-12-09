@@ -2,54 +2,45 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(
   /\/+$/,
   ""
 );
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || "";
-const GEMINI_URL =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY || "";
+const GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = String(reader.result || "");
-      resolve(result.split(",")[1] || "");
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function answerWithGemini(question) {
-  const response = await fetch(`${GEMINI_URL}?key=${GEMINI_API_KEY}`, {
+async function answerWithGroq(question) {
+  const response = await fetch(GROQ_CHAT_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${GROQ_API_KEY}`,
+    },
     body: JSON.stringify({
-      systemInstruction: {
-        parts: [
-          {
-            text:
-              "You are Nyaya Sahayak, an Indian legal information assistant. " +
-              "Answer questions about Indian law concisely and accurately. " +
-              "If the question is in English, reply in clear English. " +
-              "If it is in Hindi or Hinglish, reply in easy Hinglish (simple Hindi in Latin script mixed with English). " +
-              "Use a short paragraph for direct questions or numbered steps for procedures. " +
-              "Do not give personal legal advice; provide general legal information only.",
-          },
-        ],
-      },
-      contents: [{ role: "user", parts: [{ text: question }] }],
-      generationConfig: { temperature: 0.1, maxOutputTokens: 1200 },
+      model: "llama-3.3-70b-versatile",
+      temperature: 0.1,
+      max_tokens: 1024,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are Nyaya Sahayak, an Indian legal information assistant. " +
+            "Answer questions about Indian law concisely and accurately. " +
+            "If the question is in English, reply in clear English. " +
+            "If it is in Hindi or Hinglish, reply in easy Hinglish (simple Hindi in Latin script mixed with English). " +
+            "Use a short paragraph for direct questions or numbered steps for procedures. " +
+            "Do not give personal legal advice; provide general legal information only.",
+        },
+        { role: "user", content: question },
+      ],
     }),
   });
 
   if (!response.ok) {
-    throw new Error(`Gemini request failed (${response.status}).`);
+    throw new Error(`Groq request failed (${response.status}).`);
   }
 
   const payload = await response.json();
-  const parts = payload?.candidates?.[0]?.content?.parts || [];
-  const answer = parts.map((p) => p.text || "").join("").trim();
+  const answer = (payload?.choices?.[0]?.message?.content || "").trim();
   if (!answer) {
-    throw new Error("Gemini returned an empty answer.");
+    throw new Error("Groq returned an empty answer.");
   }
 
   return {
@@ -57,48 +48,36 @@ async function answerWithGemini(question) {
     answer,
     sources: [],
     generation_mode: "free_model",
-    model_used: "gemini-2.5-flash",
+    model_used: "llama-3.3-70b-versatile",
     notice: "General legal information, not legal advice.",
     safety: { passed: true, score: 1.0, threshold: 0.75, dimensions: {}, reasons: [] },
   };
 }
 
-async function transcribeWithGemini(blob) {
-  const base64Audio = await blobToBase64(blob);
-  const response = await fetch(`${GEMINI_URL}?key=${GEMINI_API_KEY}`, {
+async function transcribeWithGroq(blob) {
+  const formData = new FormData();
+  formData.append("file", blob, "voice-question.webm");
+  formData.append("model", "whisper-large-v3");
+  formData.append("language", "hi");
+  formData.append("temperature", "0");
+  formData.append("response_format", "verbose_json");
+  formData.append(
+    "prompt",
+    "RTI file kaise karte hain. Indian legal question in Hindi, Hinglish, or English."
+  );
+
+  const response = await fetch(GROQ_STT_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text:
-                "Transcribe this audio verbatim. The speaker may use Hindi, Hinglish (Hindi in Latin script), " +
-                "or Indian English (for example about Indian law, RTI, FIR, etc.). " +
-                "Return ONLY the exact transcription text, nothing else.",
-            },
-            {
-              inlineData: {
-                mimeType: blob.type || "audio/webm",
-                data: base64Audio,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: { temperature: 0.0, maxOutputTokens: 512 },
-    }),
+    headers: { Authorization: `Bearer ${GROQ_API_KEY}` },
+    body: formData,
   });
 
   if (!response.ok) {
-    throw new Error(`Gemini transcription failed (${response.status}).`);
+    throw new Error(`Groq transcription failed (${response.status}).`);
   }
 
   const payload = await response.json();
-  const parts = payload?.candidates?.[0]?.content?.parts || [];
-  const text = parts.map((p) => p.text || "").join("").trim();
+  const text = String(payload?.text || "").trim();
   if (!text) {
     throw new Error("No speech was detected. Try a clearer or longer recording.");
   }
@@ -115,11 +94,11 @@ async function transcribeWithGemini(blob) {
 }
 
 /**
- * Ask the backend (or Gemini directly when no backend is configured) to answer a legal question.
+ * Ask the backend (or Groq directly when no backend is configured) to answer a legal question.
  */
 export async function answerLegalQuestion(question) {
-  if (!API_BASE_URL && GEMINI_API_KEY) {
-    return answerWithGemini(question);
+  if (!API_BASE_URL && GROQ_API_KEY) {
+    return answerWithGroq(question);
   }
 
   try {
@@ -142,19 +121,19 @@ export async function answerLegalQuestion(question) {
 
     return response.json();
   } catch (err) {
-    if (GEMINI_API_KEY) {
-      return answerWithGemini(question);
+    if (GROQ_API_KEY) {
+      return answerWithGroq(question);
     }
     throw err;
   }
 }
 
 /**
- * Send a recorded microphone clip to the backend (or Gemini directly when no backend is configured).
+ * Send a recorded microphone clip to the backend (or Groq directly when no backend is configured).
  */
 export async function transcribeSpeech(blob) {
-  if (!API_BASE_URL && GEMINI_API_KEY) {
-    return transcribeWithGemini(blob);
+  if (!API_BASE_URL && GROQ_API_KEY) {
+    return transcribeWithGroq(blob);
   }
 
   try {
@@ -179,8 +158,8 @@ export async function transcribeSpeech(blob) {
 
     return response.json();
   } catch (err) {
-    if (GEMINI_API_KEY) {
-      return transcribeWithGemini(blob);
+    if (GROQ_API_KEY) {
+      return transcribeWithGroq(blob);
     }
     throw err;
   }
