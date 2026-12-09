@@ -16,7 +16,7 @@ async function answerWithGroq(question) {
     body: JSON.stringify({
       model: "openai/gpt-oss-120b",
       temperature: 0.1,
-      max_tokens: 1024,
+      max_tokens: 2048,
       messages: [
         {
           role: "system",
@@ -25,7 +25,8 @@ async function answerWithGroq(question) {
             "Answer questions about Indian law concisely and accurately. " +
             "If the question is in English, reply in clear English. " +
             "If it is in Hindi or Hinglish, reply in easy Hinglish (simple Hindi in Latin script mixed with English). " +
-            "Use a short paragraph for direct questions or numbered steps for procedures. " +
+            "Write in plain text only: do NOT use markdown formatting like **bold**, *italics*, or # headings. " +
+            "Use a short paragraph for direct questions or clean numbered steps with line breaks for procedures. " +
             "Do not give personal legal advice; provide general legal information only.",
         },
         { role: "user", content: question },
